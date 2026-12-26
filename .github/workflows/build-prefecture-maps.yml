@@ -1,0 +1,222 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Build Prefecture Maps (Irregular Manual Release)
+
+on:
+  workflow_dispatch:
+    inputs:
+      codes:
+        description: "Comma-separated prefecture codes (blank = all)"
+        required: false
+        default: ""
+      buffer_km:
+        description: "Boundary overlap buffer in km"
+        required: false
+        default: "4.0"
+      publish:
+        description: "Publish a release (only when all prefectures are built)"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prefecture-maps-build
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      all: ${{ steps.matrix.outputs.all }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Bring back the downloads of the last run
+        uses: actions/cache/restore@v6
+        with:
+          path: source
+          key: prefecture-map-sources-${{ github.run_id }}
+          restore-keys: |
+            prefecture-map-sources-
+
+      - name: Make the build matrix
+        id: matrix
+        env:
+          CODES: ${{ inputs.codes }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, sys
+          sys.path.insert(0, "tools/prefecture-maps")
+          import build_prefectures as build
+          config = build.load_config()
+          chosen = build.select_prefectures(config, os.environ["CODES"])
+          print("matrix=" + json.dumps({"include": [{"code": p["code"], "slug": p["slug"]} for p in chosen]}))
+          print("all=" + str(len(chosen) == len(config["prefectures"])).lower())
+          PY
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends osmium-tool gdal-bin
+
+      - name: Download the sources and cut the land polygons
+        env:
+          BUFFER_KM: ${{ inputs.buffer_km }}
+        run: |
+          python3 tools/prefecture-maps/build_prefectures.py prepare \
+            --cache-dir source --source-dir source --buffer-km "$BUFFER_KM"
+
+      # The cache rather than an artifact: about 3.5 GB is over the artifact quota of a private
+      # repository.
+      - name: Hand the sources to the build jobs
+        uses: actions/cache/save@v6
+        with:
+          path: source
+          key: prefecture-map-sources-${{ github.run_id }}
+
+  build:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/cache/restore@v6
+        with:
+          path: source
+          key: prefecture-map-sources-${{ github.run_id }}
+          fail-on-cache-miss: true
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends osmium-tool gdal-bin osmosis curl
+          WRITER_VER="0.25.0"
+          BASE="https://repo1.maven.org/maven2/org/mapsforge/mapsforge-map-writer/${WRITER_VER}"
+          JAR="mapsforge-map-writer-${WRITER_VER}-jar-with-dependencies.jar"
+          PLUGINS="$HOME/.openstreetmap/osmosis/plugins"
+          mkdir -p "$PLUGINS"
+          curl -fsSL -A "TrailPocket-CI/1.0" "$BASE/$JAR" -o "$PLUGINS/mapsforge-map-writer-${WRITER_VER}.jar"
+          SHA1=$(curl -fsSL -A "TrailPocket-CI/1.0" "$BASE/$JAR.sha1")
+          echo "${SHA1%% *}  $PLUGINS/mapsforge-map-writer-${WRITER_VER}.jar" | sha1sum -c -
+
+      - name: Build the map
+        env:
+          CODE: ${{ matrix.code }}
+          BUFFER_KM: ${{ inputs.buffer_km }}
+        run: |
+          python3 tools/prefecture-maps/build_prefectures.py build --code "$CODE" \
+            --source-dir source --work-dir "$RUNNER_TEMP/pp-work" --out-dir dist --buffer-km "$BUFFER_KM"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: map-${{ matrix.slug }}
+          path: dist
+          retention-days: 2
+          compression-level: 0
+          if-no-files-found: error
+
+  collect:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: map-*
+          path: dist
+          merge-multiple: true
+
+      - name: Check the maps and write the manifest
+        env:
+          CODES: ${{ inputs.codes }}
+        run: |
+          python3 tools/prefecture-maps/build_prefectures.py collect dist --out-dir manifest --codes "$CODES"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: manifest
+          path: manifest
+          retention-days: 2
+          if-no-files-found: error
+
+  publish:
+    needs: [prepare, collect]
+    if: ${{ inputs.publish && needs.prepare.outputs.all == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: map-*
+          path: dist
+          merge-multiple: true
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: manifest
+          path: dist
+
+      - name: Publish a new release and remove the old ones
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          BUFFER_KM: ${{ inputs.buffer_km }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          DATA_DATE=$(python3 -c "import json; print(json.load(open('dist/manifest.json'))['data_date'])")
+          TAG="maps-${DATA_DATE}-${RUN_NUMBER}"
+          cat > release-notes.md <<EOF
+          **Data Snapshot Date:** ${DATA_DATE}
+          **Update Policy:** Irregular manual updates (更新は不定期です).
+          **OSM License:** © OpenStreetMap contributors (ODbL 1.0)
+          **Boundary Buffer:** ${BUFFER_KM} km overlap for cross-border routing.
+          **Disaster Notice:** OSM データに基づく。公式の避難情報と併用すること。
+
+          Verify integrity with \`SHA256SUMS.txt\` before importing into TrailPocket.
+          Keep screen on, set browser battery mode to "Unrestricted", use Wi-Fi, and reserve 2–3x free storage.
+          EOF
+          gh release create "$TAG" dist/*.map dist/manifest.json dist/SHA256SUMS.txt \
+            --draft --title "Japan Prefecture Maps (${DATA_DATE})" --notes-file release-notes.md
+
+          # Publish only when every asset arrived with the right size.
+          gh release view "$TAG" --json assets > assets.json
+          python3 - <<'PY'
+          import json, os
+          uploaded = {a["name"]: a["size"] for a in json.load(open("assets.json"))["assets"]}
+          expected = {e["filename"]: e["size_bytes"] for e in json.load(open("dist/manifest.json"))["prefectures"]}
+          for name in ("manifest.json", "SHA256SUMS.txt"):
+              expected[name] = os.path.getsize("dist/" + name)
+          if uploaded != expected:
+              raise SystemExit("Uploaded assets differ from the manifest; the release stays a draft")
+          PY
+          gh release edit "$TAG" --draft=false --latest
+
+          # Keep the new release and the one before it; delete older maps-* releases.
+          gh release list --limit 100 --json tagName,isDraft,createdAt > releases.json
+          TAG="$TAG" python3 - <<'PY' > old.txt
+          import json, os
+          releases = [r for r in json.load(open("releases.json"))
+                      if r["tagName"].startswith("maps-") and r["tagName"] != os.environ["TAG"]]
+          releases.sort(key=lambda r: r["createdAt"], reverse=True)
+          previous = next((r for r in releases if not r["isDraft"]), None)
+          for r in releases:
+              if r is not previous:
+                  print(r["tagName"], "draft" if r["isDraft"] else "published")
+          PY
+          while read -r OLD STATE; do
+            if [ "$STATE" = "draft" ]; then
+              gh release delete "$OLD" --yes
+            else
+              gh release delete "$OLD" --cleanup-tag --yes
+            fi
+          done < old.txt

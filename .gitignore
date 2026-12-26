@@ -1,0 +1,14 @@
+# Downloads and built maps
+source/
+dist/
+manifest/
+*.map
+*.pbf
+*.poly
+__pycache__/
+
+# Logs
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini
