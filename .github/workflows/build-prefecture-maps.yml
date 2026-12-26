@@ -104,8 +104,8 @@ jobs:
           JAR="mapsforge-map-writer-${WRITER_VER}-jar-with-dependencies.jar"
           PLUGINS="$HOME/.openstreetmap/osmosis/plugins"
           mkdir -p "$PLUGINS"
-          curl -fsSL -A "TrailPocket-CI/1.0" "$BASE/$JAR" -o "$PLUGINS/mapsforge-map-writer-${WRITER_VER}.jar"
-          SHA1=$(curl -fsSL -A "TrailPocket-CI/1.0" "$BASE/$JAR.sha1")
+          curl -fsSL --retry 6 --retry-delay 20 -A "TrailPocket-CI/1.0" "$BASE/$JAR" -o "$PLUGINS/mapsforge-map-writer-${WRITER_VER}.jar"
+          SHA1=$(curl -fsSL --retry 6 --retry-delay 20 -A "TrailPocket-CI/1.0" "$BASE/$JAR.sha1")
           echo "${SHA1%% *}  $PLUGINS/mapsforge-map-writer-${WRITER_VER}.jar" | sha1sum -c -
 
       - name: Build the map

@@ -17,7 +17,7 @@ TrailPocket 向けに 都道府県別（東京の島を分けた 48 件）の Ma
    - 明示的な `User-Agent`、HTTP リダイレクト追従、`ETag` / `If-Modified-Since` による条件付きリクエスト（304 時は再取得なし）、ローカル TTL（デフォルト 24 時間）を備えています。
 4. **チェックサムと旧版リリース整理**
    - `collect` が全県の `.map` をそろえて SHA-256 を確かめ、`SHA256SUMS.txt` と `manifest.json` を書きます。
-   - GitHub Actions（`.github/workflows/build-prefecture-maps.yml`）は手動実行（`workflow_dispatch`・**不定期更新**）です。`publish` を選び、全県を作ったときだけ、新しいタグ `maps-<データの日付>-<run_number>` を下書きで上げ、大きさを照らしてから latest にします。前の版を 1 つ残し、それより古い `maps-*` は消します。
+   - GitHub Actions（`drawerdev/trailpocket-maps` の `.github/workflows/build-prefecture-maps.yml`）は手動実行（`workflow_dispatch`・**不定期更新**）です。`publish` を選び、全県を作ったときだけ、新しいタグ `maps-<データの日付>-<run_number>` を下書きで上げ、大きさを照らしてから latest にします。前の版を 1 つ残し、それより古い `maps-*` は消します。
 5. **地図に入れる場所の種類（`tag-mapping.xml`）**
    - 初期設定の一覧にはコンビニ、ドラッグストア、診療所などが無く、検索に出ません。`TRAILPOCKET` と書いた 2 か所で足しています。
    - アプリのカテゴリー（`SpotlightProfile.java`）に種類を足すときは、ここにも足します。
