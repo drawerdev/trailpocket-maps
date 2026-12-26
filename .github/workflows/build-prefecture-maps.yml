@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# The maps that TrailPocket links to are built and published by this workflow, started by hand.
 name: Build Prefecture Maps (Irregular Manual Release)
 
 on:
